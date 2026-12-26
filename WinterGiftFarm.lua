@@ -57,7 +57,7 @@ config.Early, config.Late = math.clamp(config.Early, 0, 600), math.clamp(config.
 if env.WinterGiftFarm then env.WinterGiftFarm.Destroy() end
 local alive, enabled = true, config.Enabled
 local api, logs, connections = {}, {}, {}
-local version,startedAt="2.7.5",os.clock()
+local version,startedAt="2.7.6",os.clock()
 local moveRoot, moveHumanoid, floatForce, oldPlatform
 local collisionState = {}
 local function contains(text, word)
@@ -582,7 +582,7 @@ local key = tostring(player.UserId)
 env.__WinterGiftHours = env.__WinterGiftHours or {}
 local ledger = env.__WinterGiftHours[key] or {nextRoll=0}
 env.__WinterGiftHours[key] = ledger
-local stats = {boxes=0, kills=0, picked=0, attempts=0, rolls=0, fruitsStored=0, giftsStored=0}
+local stats = {boxes=0, kills=0, picked=0, attempts=0, rolls=0, fruitsStored=0, giftsStored=0, giftsOpened=0}
 local status, rollText = "Đang quét", "Chờ NPC"
 local retry, enemies = weak(), weak()
 local focus, battle, visit, drop, npc, hold
@@ -1325,6 +1325,16 @@ local function giftAcceptedResponse(response)
     end
     return true
 end
+local function giftLimitReached(response)
+    if type(response)=="table" then
+        response=response.ErrorMessage or response.Message or response.Reason or response.Error
+    end
+    if type(response)~="string" then return false end
+    return contains(response,"full") or contains(response,"maximum")
+        or contains(response,"limit") or contains(response,"capacity")
+        or contains(response,"max gifts") or contains(response,"đầy")
+        or contains(response,"giới hạn")
+end
 function giftStore.step(now, character, humanoid)
     if giftStore.job then
         if now < giftStore.job.busyUntil then return true end
@@ -1347,14 +1357,14 @@ function giftStore.step(now, character, humanoid)
         end
     end
     if not item then return false end
+    local record = giftStore.records[item] or {attempts = 0, retryAt = 0}
+    giftStore.records[item] = record
     local remote = childPath(RS,"Remotes","CommF_")
-    if not remote or not remote:IsA("RemoteFunction") then
+    if record.mode~="open" and (not remote or not remote:IsA("RemoteFunction")) then
         giftStore.status = "Chờ CommF_ để lưu quà"
         giftStore.nextScan = now + 2
         return false
     end
-    local record = giftStore.records[item] or {attempts = 0, retryAt = 0}
-    giftStore.records[item] = record
     local job = {item = item, busyUntil = now + 8}
     giftStore.job = job
     giftStore.status = "Đang cất " .. short(item.Name,80)
@@ -1375,12 +1385,43 @@ function giftStore.step(now, character, humanoid)
                 record.retryAt = os.clock() + config.GiftRetryDelay
                 return
             end
+            local function openGift()
+                local consume=item:FindFirstChild("ConsumeEvent",true)
+                if not consume or not consume:IsA("RemoteFunction") then
+                    record.blocked=true
+                    giftStore.status="Kho quà đầy • Thiếu ConsumeEvent để mở "..short(item.Name,60)
+                    return
+                end
+                record.openAttempts=(record.openAttempts or 0)+1
+                record.retryAt=os.clock()+config.GiftRetryDelay
+                giftStore.status="Kho quà đầy • Đang mở "..short(item.Name,60)
+                local opened, result=pcall(function() return consume:InvokeServer("Use") end)
+                if opened then
+                    local deadline=os.clock()+1.5
+                    while alive and ownsGift(item,character) and os.clock()<deadline do task.wait(0.1) end
+                end
+                if not alive then return end
+                if opened and result~=false and not ownsGift(item,character) then
+                    stats.giftsOpened=stats.giftsOpened+1
+                    record.blocked=true
+                    giftStore.status="Kho quà đầy • Đã mở "..short(item.Name,60)
+                else
+                    record.blocked=record.openAttempts>=config.GiftAttempts or not ownsGift(item,character)
+                    giftStore.status=(record.blocked and "Không mở được " or "Thử lại mở ")
+                        ..short(item.Name,60).." ("..record.openAttempts.."/"..config.GiftAttempts..")"
+                end
+            end
+            if record.mode=="open" then
+                openGift()
+                log("GIFT",giftStore.status)
+                return
+            end
             local before
             local counted, amount = pcall(ownedCount,"Holiday Gift")
             if counted then before = amount end
             record.attempts = record.attempts + 1
             record.retryAt = os.clock() + config.GiftRetryDelay
-            local ok, response = pcall(function() return remote:InvokeServer("StoreHolidayGift") end)
+            local ok, response, detail = pcall(function() return remote:InvokeServer("StoreHolidayGift") end)
             if not alive then return end
             if ok and giftAcceptedResponse(response) then
                 local deadline = os.clock() + 1.5
@@ -1397,6 +1438,9 @@ function giftStore.step(now, character, humanoid)
                 stats.giftsStored = stats.giftsStored + 1
                 record.blocked = true
                 giftStore.status = "Đã cất " .. short(item.Name,80)
+            elseif stillOwned and ok and (giftLimitReached(response) or giftLimitReached(detail)) then
+                record.mode="open"
+                openGift()
             else
                 record.blocked = not stillOwned or record.attempts >= config.GiftAttempts
                 giftStore.status = (record.blocked and "Không cất được " or "Thử lại lưu ")
@@ -1931,8 +1975,8 @@ function api.GetLogText()
                 or combat.usingR2() and "R2" or combat.controller and "Controller" or "Waiting")
             .." | interval="..tostring(combat.interval())
             .." | attempts="..tostring(battle and battle.target and battle.target.attempts or 0),
-        string.format("boxes=%d kills=%d picked=%d rolls=%d giftsStored=%d fruitsStored=%d",
-            stats.boxes,stats.kills,stats.picked,stats.rolls,stats.giftsStored,stats.fruitsStored),
+        string.format("boxes=%d kills=%d picked=%d rolls=%d giftsStored=%d giftsOpened=%d fruitsStored=%d",
+            stats.boxes,stats.kills,stats.picked,stats.rolls,stats.giftsStored,stats.giftsOpened,stats.fruitsStored),
         "storeGift="..(config.StoreGift and giftStore.status or "Tắt"),
         "storeFruit="..(config.StoreFruit and fruitStore.status or "Tắt"),
     }
@@ -2188,8 +2232,8 @@ render=function()
         pair[1].Text=pair[2]..(config[k] and "  ✓" or "  –")
         pair[1].TextColor3=config[k] and C.green or C.muted
     end
-    counters.Text=string.format("Hộp %d  •  Quái %d  •  Nhặt %d  •  Quay %d\nLưu quà %d  •  Lưu trái %d",
-        stats.boxes,stats.kills,stats.picked,stats.rolls,stats.giftsStored,stats.fruitsStored)
+    counters.Text=string.format("Hộp %d  •  Quái %d  •  Nhặt %d  •  Quay %d\nLưu quà %d  •  Mở %d  •  Lưu trái %d",
+        stats.boxes,stats.kills,stats.picked,stats.rolls,stats.giftsStored,stats.giftsOpened,stats.fruitsStored)
     actionLabel.Text=status
     local event,at=eventHour(t)
     if event and ledger.collected==event then
