@@ -13,7 +13,7 @@ local tags = game:GetService("CollectionService")
 local input = game:GetService("VirtualInputManager")
 local pg = player:WaitForChild("PlayerGui")
 local config = {
-    Enabled = true, FarmBoxes = true, Collect = true, Roll = true,
+    Enabled = true, FarmBoxes = true, Collect = true, Roll = true, AutoRejoin = true,
     Team = "Marines", AutoSelectTeam = true, TeamLoadDelay = 5,
     TeamRetryInterval = 2, TeamRequestTimeout = 5,
     AutoBuso = true, BusoCheckDelay = 1, BusoRetryDelay = 3,
@@ -57,7 +57,7 @@ config.Early, config.Late = math.clamp(config.Early, 0, 600), math.clamp(config.
 if env.WinterGiftFarm then env.WinterGiftFarm.Destroy() end
 local alive, enabled = true, config.Enabled
 local api, logs, connections = {}, {}, {}
-local version,startedAt="2.7.6",os.clock()
+local version,startedAt="2.7.7",os.clock()
 local moveRoot, moveHumanoid, floatForce, oldPlatform
 local collisionState = {}
 local function contains(text, word)
@@ -2019,6 +2019,69 @@ function api.Destroy()
     if gui then gui:Destroy() end
     if env.WinterGiftFarm==api then env.WinterGiftFarm=nil end
 end
+
+local function watchDisconnect()
+    local guiService = game:GetService("GuiService")
+    local teleportService = game:GetService("TeleportService")
+    local placeId = game.PlaceId
+    local retryDelays = {5, 15, 30}
+    local reconnectable = {[266] = true, [277] = true, [278] = true, [279] = true}
+    local attempt = 0
+    local waiting = false
+    local requestPending = false
+
+    local function disconnectCode()
+        local ok, code = pcall(function() return guiService:GetErrorCode().Value end)
+        if ok then return code end
+    end
+
+    local function scheduleRetry()
+        if not alive or not enabled or not config.AutoRejoin or waiting or requestPending then return end
+        local code = disconnectCode()
+        if not reconnectable[code] then return end
+        local delay = retryDelays[attempt + 1]
+        if not delay then
+            log("REJOIN", "Đã thử vào lại " .. #retryDelays .. " lần")
+            return
+        end
+        waiting = true
+        log("REJOIN", string.format("Mã Roblox %d • Thử vào lại sau %d giây", code, delay))
+        task.delay(delay, function()
+            waiting = false
+            if not alive or not enabled or not config.AutoRejoin or not reconnectable[disconnectCode()] then return end
+            attempt = attempt + 1
+            requestPending = true
+            local ok, err = pcall(function() teleportService:Teleport(placeId) end)
+            if not ok and requestPending and alive then
+                requestPending = false
+                log("REJOIN", "Không vào lại được • " .. short(err, 100))
+                scheduleRetry()
+            end
+        end)
+    end
+
+    local ok = pcall(function()
+        assert(disconnectCode() ~= nil)
+        connect(guiService.UiMessageChanged, scheduleRetry)
+    end)
+    if not ok then
+        if config.AutoRejoin then log("REJOIN", "Máy khách không cho đọc mã ngắt kết nối") end
+        return
+    end
+    connect(teleportService.TeleportInitFailed, function(who, result, _, failedPlaceId)
+        if who ~= player or failedPlaceId ~= placeId or not requestPending then return end
+        requestPending = false
+        log("REJOIN", "Roblox từ chối yêu cầu vào lại • " .. tostring(result))
+        if result == Enum.TeleportResult.Failure or result == Enum.TeleportResult.Flooded
+            or result == Enum.TeleportResult.GameFull then
+            scheduleRetry()
+        else
+            attempt = #retryDelays
+        end
+    end)
+    scheduleRetry()
+end
+
 local function mount()
     gui=Instance.new("ScreenGui")
     gui.Name,gui.ResetOnSpawn,gui.DisplayOrder="WinterGiftFarmUI",false,1000
@@ -2253,6 +2316,7 @@ render()
 end
 env.WinterGiftFarm=api
 mount()
+watchDisconnect()
 connect(player.CharacterRemoving,reset)
 connect(RunService.Stepped,function()
     if not enabled or not moveRoot or not player.Character then return end
