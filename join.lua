@@ -7,7 +7,7 @@
 getgenv().JoinTheoAccConfig = getgenv().JoinTheoAccConfig or {}
 local config = getgenv().JoinTheoAccConfig
 local defaults = {
-    ["API Base URL"] = "https://giaapi.sotarcloud.com",
+    ["API Base URL"] = "http://vn-hn-2.cldcode.host:24980",
     ["API Key"] = "",
     ["Heartbeat Interval"] = 1.5,
     ["Poll Interval"] = 1.0,
